@@ -560,8 +560,19 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         String jwtIssuer = claimsSet.getIssuer();
         IdentityProvider identityProvider = getIdentityProvider(tokReqMsgCtx, jwtIssuer, tenantDomain);
 
+        /*
+         An actor token issued by an organization application is signed by the organization the application
+         uses as its token issuer, which can be the organization itself or one of its ancestors. Resolve that
+         organization the same way it is done for the subject token.
+        */
+        boolean isOrganizationLocalToken = Constants.LOCAL_IDP_NAME.equals(identityProvider.getIdentityProviderName())
+                && isOrganization(tenantDomain);
+        String issuerTenantDomain = isOrganizationLocalToken
+                ? resolveLocalTokenIssuerTenantDomain(jwtIssuer, claimsSet, tenantDomain)
+                : tenantDomain;
+
         try {
-            if (validateSignature(signedJWT, identityProvider, tenantDomain)) {
+            if (validateSignature(signedJWT, identityProvider, issuerTenantDomain)) {
                 log.debug("Signature/MAC validated successfully for actor token.");
             } else {
                 handleException(OAuth2ErrorCodes.INVALID_REQUEST, "Signature or Message Authentication "
@@ -575,7 +586,11 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         checkJWTValidity(claimsSet);
 
         // Validate the issuer of the actor token
-        validateTokenIssuer(jwtIssuer, tenantDomain);
+        if (isOrganizationLocalToken) {
+            validateOrganizationTokenIssuer(jwtIssuer, issuerTenantDomain);
+        } else {
+            validateTokenIssuer(jwtIssuer, tenantDomain);
+        }
 
         // Verify the actor subject resolves to a registered, active user.
         validateActorSubject(tokReqMsgCtx, actorTokenSubject, claimsSet);
@@ -605,6 +620,65 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         if (!StringUtils.equals(expectedIssuer, jwtIssuer)
                 && !StringUtils.equals(OAuth2Util.getResidentIdpEntityId(tenantDomain), jwtIssuer)) {
             handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
+        }
+    }
+
+    /**
+     * Validates the issuer of a locally issued token presented to an organization. Such a token carries the
+     * issuer of the organization that the issuing application uses as its token issuer.
+     *
+     * @param jwtIssuer          Issuer of the token.
+     * @param issuerTenantDomain Tenant domain of the organization that issued the token.
+     * @throws IdentityOAuth2Exception If the issuer is not the issuer of that organization.
+     */
+    private void validateOrganizationTokenIssuer(String jwtIssuer, String issuerTenantDomain)
+            throws IdentityOAuth2Exception {
+
+        String expectedIssuer;
+        try {
+            expectedIssuer = OAuth2OIDCConfigOrgUsageScopeUtils.getIssuerLocation(issuerTenantDomain);
+        } catch (OAuth2OIDCConfigOrgUsageScopeMgtServerException e) {
+            throw new IdentityOAuth2Exception("Error while resolving the issuer location for the tenant domain: "
+                    + issuerTenantDomain, e);
+        }
+        if (!StringUtils.equals(expectedIssuer, jwtIssuer)) {
+            handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
+        }
+    }
+
+    /**
+     * Resolves the tenant domain of the organization that issued a locally issued token presented to an
+     * organization, using the token issuer configured on the application the token was issued to.
+     *
+     * @param jwtIssuer    Issuer of the token.
+     * @param claimsSet    Claims of the token.
+     * @param tenantDomain Tenant domain of the organization the token is presented to.
+     * @return Tenant domain of the issuer organization.
+     * @throws IdentityOAuth2Exception If the token has no client id, or the issuer does not match the application.
+     */
+    private String resolveLocalTokenIssuerTenantDomain(String jwtIssuer, JWTClaimsSet claimsSet, String tenantDomain)
+            throws IdentityOAuth2Exception {
+
+        String clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
+                claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
+        if (StringUtils.isEmpty(clientId)) {
+            throw new IdentityOAuth2Exception("client_id claim is not found in the token to resolve " +
+                    "issuer tenant domain");
+        }
+        String issuerTenantDomain = TokenExchangeUtils.resolveIssuerTenantDomain(jwtIssuer, clientId, tenantDomain);
+        if (log.isDebugEnabled()) {
+            log.debug("Resolved issuer tenant domain: " + issuerTenantDomain + " for client: " + clientId);
+        }
+        return issuerTenantDomain;
+    }
+
+    private boolean isOrganization(String tenantDomain) throws IdentityOAuth2Exception {
+
+        try {
+            return OrganizationManagementUtil.isOrganization(tenantDomain);
+        } catch (OrganizationManagementException e) {
+            throw new IdentityOAuth2Exception("Error while checking whether the given tenant : " + tenantDomain +
+                    " is an organization", e);
         }
     }
 
@@ -1096,13 +1170,7 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         boolean isLocalIdentityProvider = Constants.LOCAL_IDP_NAME.equals(identityProvider.
                 getIdentityProviderName());
 
-        boolean isOrganization;
-        try {
-            isOrganization = OrganizationManagementUtil.isOrganization(tenantDomain);
-        } catch (OrganizationManagementException e) {
-            throw new IdentityOAuth2Exception("Error while checking whether the given tenant : " + tenantDomain +
-                    " is an organization", e);
-        }
+        boolean isOrganization = isOrganization(tenantDomain);
 
         String issuerTenantDomain = tenantDomain;
         /*
@@ -1110,19 +1178,7 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
          issuer's tenant domain.
         */
         if (isOrganization && isLocalIdentityProvider) {
-            String clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
-                    claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
-            if (StringUtils.isNotEmpty(clientId)) {
-                issuerTenantDomain = TokenExchangeUtils.resolveIssuerTenantDomain(jwtIssuer, clientId,
-                        tenantDomain);
-                if (log.isDebugEnabled()) {
-                    log.debug("Resolved issuer tenant domain: " + issuerTenantDomain +
-                            " for client: " + clientId);
-                }
-            } else {
-                throw new IdentityOAuth2Exception("client_id claim is not found in the token to resolve " +
-                        "issuer tenant domain");
-            }
+            issuerTenantDomain = resolveLocalTokenIssuerTenantDomain(jwtIssuer, claimsSet, tenantDomain);
         }
 
         try {
