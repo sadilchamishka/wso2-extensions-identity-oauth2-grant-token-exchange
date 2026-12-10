@@ -40,6 +40,7 @@ import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
 import org.wso2.carbon.identity.oauth.dao.OAuthAppDO;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2ClientException;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
+import org.wso2.carbon.identity.oauth2.config.models.IssuerDetails;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenReqDTO;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenRespDTO;
 import org.wso2.carbon.identity.oauth2.grant.token.exchange.utils.TokenExchangeUtils;
@@ -664,6 +665,99 @@ public class TokenExchangeGrantHandlerTest {
         prepareTokenUtilsForDelegation(subjectToken, actorToken);
         // Actor token without azp or client_id cannot be resolved to an application.
         tokenExchangeGrantHandler.validateGrant(ctx);
+    }
+
+    /**
+     * Rows: tenant domain the actor token's application uses as its token issuer (null when the token issuer
+     * does not match the application), whether the actor token is accepted.
+     */
+    @DataProvider(name = "organizationActorTokenSignatureData")
+    public Object[][] organizationActorTokenSignatureData() {
+
+        return new Object[][]{
+                // The sub organization application uses the root organization as its token issuer.
+                {"carbon.super", true},
+                // The issuer of the token does not match the token issuer configured on the application.
+                {null, false},
+        };
+    }
+
+    @Test(dataProvider = "organizationActorTokenSignatureData",
+            description = "The actor token of a sub organization application is verified against its issuer.")
+    public void testValidateDelegationActorTokenSignatureInOrganization(String issuerTenantDomain, boolean expected)
+            throws Exception {
+
+        String orgTenantDomain = "b1d4c5a2-7e3f-4a8b-9c1d-2e3f4a5b6c7d";
+        Instant now = Instant.now();
+        SignedJWT actorToken = signJWT(KeyPairGenerator.getInstance("RSA").generateKeyPair(),
+                new JWTClaimsSet.Builder()
+                        .issuer(ISSUER)
+                        .subject(ACTOR_SUBJECT_ID)
+                        .audience(ACTOR_CLIENT_ID)
+                        .issueTime(Date.from(now))
+                        .expirationTime(Date.from(now.plusSeconds(3600)))
+                        .notBeforeTime(Date.from(now))
+                        .claim("client_id", ACTOR_CLIENT_ID)
+                        .build());
+        IdentityProvider localIdp = new IdentityProvider();
+        localIdp.setIdentityProviderName(Constants.LOCAL_IDP_NAME);
+        organizationManagementUtil.when(() -> OrganizationManagementUtil.isOrganization(orgTenantDomain))
+                .thenReturn(true);
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.getSignedJWT(actorToken.serialize())).thenReturn(actorToken);
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.getClaimSet(actorToken))
+                .thenReturn(actorToken.getJWTClaimsSet());
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.getIDP(ISSUER, orgTenantDomain)).thenReturn(localIdp);
+        if (issuerTenantDomain != null) {
+            tokenExchangeUtils.when(() -> TokenExchangeUtils.resolveIssuerTenantDomain(ISSUER, ACTOR_CLIENT_ID,
+                    orgTenantDomain)).thenReturn(issuerTenantDomain);
+        } else {
+            tokenExchangeUtils.when(() -> TokenExchangeUtils.resolveIssuerTenantDomain(ISSUER, ACTOR_CLIENT_ID,
+                    orgTenantDomain)).thenThrow(new IdentityOAuth2Exception("The issuer in the client application " +
+                    "does not match with the JWT issuer."));
+        }
+        // The token verifies only against the key of the organization that issued it.
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(Mockito.eq(actorToken),
+                Mockito.eq(localIdp), Mockito.anyString())).thenReturn(false);
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(actorToken, localIdp, "carbon.super"))
+                .thenReturn(true);
+        oAuth2Util.when(() -> OAuth2Util.getIdTokenIssuer(orgTenantDomain)).thenReturn(ISSUER);
+        // The actor application uses the root organization as its token issuer.
+        OAuthAppDO actorApp = new OAuthAppDO();
+        actorApp.setIssuerOrg("root-org-id");
+        IssuerDetails issuerDetails = new IssuerDetails();
+        issuerDetails.setIssuer(ISSUER);
+        actorApp.setIssuerDetails(issuerDetails);
+        oAuth2Util.when(() -> OAuth2Util.getAppInformationByClientId(ACTOR_CLIENT_ID, orgTenantDomain))
+                .thenReturn(actorApp);
+        oAuth2Util.when(() -> OAuth2Util.isJWT(actorToken.serialize())).thenReturn(true);
+        AuthenticatedUser actorUser = new AuthenticatedUser();
+        actorUser.setUserName("actorUser");
+        oAuth2Util.when(() -> OAuth2Util.getAuthenticatedUserFromSubjectIdentifier(
+                        Mockito.anyString(), Mockito.nullable(String.class), Mockito.anyString()))
+                .thenReturn(actorUser);
+
+        OAuth2AccessTokenReqDTO reqDTO = new OAuth2AccessTokenReqDTO();
+        reqDTO.setClientId(CLIENT_ID);
+        reqDTO.setTenantDomain(orgTenantDomain);
+        OAuthTokenReqMessageContext ctx = new OAuthTokenReqMessageContext(reqDTO);
+        Map<String, String> requestParams = new HashMap<>();
+        requestParams.put(Constants.TokenExchangeConstants.ACTOR_TOKEN, actorToken.serialize());
+        requestParams.put(Constants.TokenExchangeConstants.ACTOR_TOKEN_TYPE,
+                Constants.TokenExchangeConstants.ACCESS_TOKEN_TYPE);
+        Method validateActorToken = TokenExchangeGrantHandler.class.getDeclaredMethod(
+                "validateActorTokenForDelegation", OAuthTokenReqMessageContext.class, Map.class, String.class,
+                Map.class);
+        validateActorToken.setAccessible(true);
+        try {
+            validateActorToken.invoke(tokenExchangeGrantHandler, ctx, requestParams, orgTenantDomain, null);
+            Assert.assertTrue(expected, "The actor token should be rejected.");
+        } catch (InvocationTargetException e) {
+            Assert.assertFalse(expected, "The actor token should be accepted: " + e.getCause());
+            Assert.assertTrue(e.getCause() instanceof IdentityOAuth2Exception);
+        } finally {
+            organizationManagementUtil.when(() -> OrganizationManagementUtil.isOrganization(orgTenantDomain))
+                    .thenReturn(false);
+        }
     }
 
     @DataProvider(name = "delegationNegativeTestData")

@@ -560,8 +560,31 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         String jwtIssuer = claimsSet.getIssuer();
         IdentityProvider identityProvider = getIdentityProvider(tokReqMsgCtx, jwtIssuer, tenantDomain);
 
+        boolean isOrganization;
         try {
-            if (validateSignature(signedJWT, identityProvider, tenantDomain)) {
+            isOrganization = OrganizationManagementUtil.isOrganization(tenantDomain);
+        } catch (OrganizationManagementException e) {
+            throw new IdentityOAuth2Exception("Error while checking whether the given tenant : " + tenantDomain +
+                    " is an organization", e);
+        }
+
+        String issuerTenantDomain = tenantDomain;
+        /*
+         An actor token of a sub organization application is signed by the organization configured as the token
+         issuer of the application. Resolve that organization to validate the signature, as for the subject token.
+        */
+        if (isOrganization && Constants.LOCAL_IDP_NAME.equals(identityProvider.getIdentityProviderName())) {
+            String clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
+                    claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
+            if (StringUtils.isEmpty(clientId)) {
+                throw new IdentityOAuth2Exception("client_id claim is not found in the actor token to resolve " +
+                        "issuer tenant domain");
+            }
+            issuerTenantDomain = TokenExchangeUtils.resolveIssuerTenantDomain(jwtIssuer, clientId, tenantDomain);
+        }
+
+        try {
+            if (validateSignature(signedJWT, identityProvider, issuerTenantDomain)) {
                 log.debug("Signature/MAC validated successfully for actor token.");
             } else {
                 handleException(OAuth2ErrorCodes.INVALID_REQUEST, "Signature or Message Authentication "
