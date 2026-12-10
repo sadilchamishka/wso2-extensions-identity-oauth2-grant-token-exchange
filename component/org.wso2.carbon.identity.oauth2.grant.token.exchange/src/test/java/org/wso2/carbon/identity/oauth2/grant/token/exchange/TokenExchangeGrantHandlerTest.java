@@ -40,6 +40,7 @@ import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
 import org.wso2.carbon.identity.oauth.dao.OAuthAppDO;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2ClientException;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
+import org.wso2.carbon.identity.oauth2.config.utils.OAuth2OIDCConfigOrgUsageScopeUtils;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenReqDTO;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenRespDTO;
 import org.wso2.carbon.identity.oauth2.grant.token.exchange.utils.TokenExchangeUtils;
@@ -947,6 +948,9 @@ public class TokenExchangeGrantHandlerTest {
                 {ISSUER, Constants.LOCAL_IDP_NAME, "carbon.super", true},
                 // The issuer of the token does not match the token issuer configured on the application.
                 {ISSUER, Constants.LOCAL_IDP_NAME, null, false},
+                // A locally issued token whose issuer is not the issuer of the organization that issued it.
+                {"https://localhost:9443/t/other.com/oauth2/token", Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN,
+                        false},
                 // A token of a federated identity provider is not accepted as the actor token.
                 {"https://federated.example.com/oauth2/token", "federated-idp", SUB_ORG_TENANT_DOMAIN, false},
         };
@@ -1017,7 +1021,10 @@ public class TokenExchangeGrantHandlerTest {
                 "validateActorTokenForDelegation", OAuthTokenReqMessageContext.class, Map.class, String.class,
                 Map.class);
         validateActorToken.setAccessible(true);
-        try {
+        try (MockedStatic<OAuth2OIDCConfigOrgUsageScopeUtils> orgUsageScopeUtils =
+                     mockStatic(OAuth2OIDCConfigOrgUsageScopeUtils.class)) {
+            orgUsageScopeUtils.when(() -> OAuth2OIDCConfigOrgUsageScopeUtils.getIssuerLocation(SUB_ORG_TENANT_DOMAIN))
+                    .thenReturn(SUB_ORG_ISSUER);
             validateActorToken.invoke(tokenExchangeGrantHandler, ctx, requestParams, SUB_ORG_TENANT_DOMAIN, null);
             Assert.assertTrue(expected, "The actor token should be rejected: " + actorTokenIssuer);
             Assert.assertEquals(ctx.getProperty(ACTOR_SUBJECT), ACTOR_SUBJECT_ID);
