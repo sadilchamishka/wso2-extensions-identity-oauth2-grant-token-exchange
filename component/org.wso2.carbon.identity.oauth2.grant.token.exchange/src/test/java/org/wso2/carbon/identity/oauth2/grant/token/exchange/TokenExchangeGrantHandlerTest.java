@@ -957,9 +957,10 @@ public class TokenExchangeGrantHandlerTest {
                 // A token of a federated identity provider is not accepted as the actor token.
                 {"https://federated.example.com/oauth2/token", "federated-idp", SUB_ORG_TENANT_DOMAIN,
                         SUB_ORG_ISSUER, false},
-                // An application with no token issuer organization configured issues tokens with the root issuer.
-                {ISSUER, Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN, null, true},
-                {SUB_ORG_ISSUER, Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN, null, false},
+                // An application with no token issuer organization configured, such as a shared application,
+                // issues tokens with the root issuer, signed by the root tenant.
+                {ISSUER, Constants.LOCAL_IDP_NAME, "carbon.super", null, true},
+                {SUB_ORG_ISSUER, Constants.LOCAL_IDP_NAME, "carbon.super", null, false},
         };
     }
 
@@ -1063,5 +1064,6 @@ public class TokenExchangeGrantHandlerTest {
 
         tokenExchangeUtils.close();
         organizationManagementUtil.close();
+        oAuth2Util.close();
     }
 }

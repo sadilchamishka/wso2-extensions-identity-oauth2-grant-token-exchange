@@ -33,6 +33,7 @@ import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.json.JSONObject;
 import org.wso2.carbon.CarbonConstants;
+import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.identity.application.authentication.framework.exception.FrameworkException;
 import org.wso2.carbon.identity.application.authentication.framework.exception.UserIdNotFoundException;
 import org.wso2.carbon.identity.application.authentication.framework.model.AuthenticatedUser;
@@ -219,14 +220,15 @@ public class TokenExchangeUtils {
     }
 
     /**
-     * Resolves the tenant domain based on the issuer details of the OAuth app registered in a sub organization.
-     * If the tenant is an organization and the app has issuer details pointing to a different tenant,
-     * returns that issuer tenant domain; otherwise returns the original tenant domain.
+     * Resolves the tenant domain that issued and signed a token of an OAuth app registered in a sub organization.
+     * If the app has issuer details, returns the issuer tenant domain after checking that the JWT issuer matches it.
+     * Otherwise, as for a shared application or an application without a configured token issuer, the token is
+     * issued and signed by the root tenant, so the root tenant domain of the request is returned.
      *
      * @param jwtIssuer    Issuer of the JWT
      * @param clientId     Client ID of the OAuth app in the sub organization
      * @param tenantDomain Current tenant domain
-     * @return Resolved tenant domain (issuer tenant domain if applicable, otherwise the original)
+     * @return Resolved tenant domain (issuer tenant domain if configured, otherwise the root tenant domain)
      * @throws IdentityOAuth2Exception Error when resolving the issuer tenant domain
      */
     public static String resolveIssuerTenantDomain(String jwtIssuer, String clientId, String tenantDomain)
@@ -247,7 +249,11 @@ public class TokenExchangeUtils {
                         resourceIssuerFromClient;
                 throw new IdentityOAuth2ClientException(OAuth2ErrorCodes.INVALID_REQUEST, errorMessage);
             }
-            return tenantDomain;
+            /*
+             Without a configured token issuer, the token is issued and signed by the root tenant of the request,
+             the same way the signing tenant domain is resolved when the token is issued.
+            */
+            return PrivilegedCarbonContext.getThreadLocalCarbonContext().getTenantDomain();
         } catch (InvalidOAuthClientException e) {
             throw new IdentityOAuth2ClientException("Error while resolving client for client id: " +
                     clientId, e);
