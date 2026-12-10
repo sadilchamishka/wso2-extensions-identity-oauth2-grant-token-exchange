@@ -585,12 +585,10 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         // Check the validity of the JWT
         checkJWTValidity(claimsSet);
 
-        /*
-         Validate the issuer of the actor token. The issuer of an organization token is chosen by the token issuer
-         configured on the application, so it is not validated against the tenant here. It was validated against
-         that configuration when resolving the issuer organization, as for the subject token.
-        */
-        if (!isOrganizationLocalToken) {
+        // Validate the issuer of the actor token
+        if (isOrganizationLocalToken) {
+            validateOrganizationApplicationTokenIssuer(jwtIssuer, tenantDomain, claimsSet);
+        } else {
             validateTokenIssuer(jwtIssuer, tenantDomain);
         }
 
@@ -1247,17 +1245,42 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
     private String resolveLocalTokenIssuerTenantDomain(String jwtIssuer, JWTClaimsSet claimsSet, String tenantDomain)
             throws IdentityOAuth2Exception {
 
+        String clientId = resolveClientId(claimsSet);
+        String issuerTenantDomain = TokenExchangeUtils.resolveIssuerTenantDomain(jwtIssuer, clientId, tenantDomain);
+        if (log.isDebugEnabled()) {
+            log.debug("Resolved issuer tenant domain: " + issuerTenantDomain + " for client: " + clientId);
+        }
+        return issuerTenantDomain;
+    }
+
+    /**
+     * Validates the issuer of a locally issued token presented to an organization. The issuer of such a token is
+     * chosen by the token issuer configured on the application the token was issued to, so it is validated against
+     * the issuer the server issues for that application rather than against the tenant.
+     *
+     * @param jwtIssuer    Issuer of the token.
+     * @param tenantDomain Tenant domain of the organization the token is presented to.
+     * @param claimsSet    Claims of the token.
+     * @throws IdentityOAuth2Exception If the issuer is not the issuer of the application.
+     */
+    private void validateOrganizationApplicationTokenIssuer(String jwtIssuer, String tenantDomain,
+                                                            JWTClaimsSet claimsSet) throws IdentityOAuth2Exception {
+
+        String expectedIssuer = OAuth2Util.getIdTokenIssuer(tenantDomain, resolveClientId(claimsSet), false);
+        if (!StringUtils.equals(expectedIssuer, jwtIssuer)) {
+            handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
+        }
+    }
+
+    private String resolveClientId(JWTClaimsSet claimsSet) throws IdentityOAuth2Exception {
+
         String clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
                 claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
         if (StringUtils.isEmpty(clientId)) {
             throw new IdentityOAuth2Exception("client_id claim is not found in the token to resolve " +
                     "issuer tenant domain");
         }
-        String issuerTenantDomain = TokenExchangeUtils.resolveIssuerTenantDomain(jwtIssuer, clientId, tenantDomain);
-        if (log.isDebugEnabled()) {
-            log.debug("Resolved issuer tenant domain: " + issuerTenantDomain + " for client: " + clientId);
-        }
-        return issuerTenantDomain;
+        return clientId;
     }
 
     private boolean isOrganization(String tenantDomain) throws IdentityOAuth2Exception {

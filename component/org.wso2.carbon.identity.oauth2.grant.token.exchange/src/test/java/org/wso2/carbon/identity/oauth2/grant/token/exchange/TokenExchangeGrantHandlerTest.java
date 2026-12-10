@@ -942,13 +942,17 @@ public class TokenExchangeGrantHandlerTest {
 
         return new Object[][]{
                 // Actor token of an organization application that uses the organization as its token issuer.
-                {SUB_ORG_ISSUER, Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN, true},
+                {SUB_ORG_ISSUER, Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN, SUB_ORG_ISSUER, true},
                 // Actor token of an organization application that uses the root organization as its token issuer.
-                {ISSUER, Constants.LOCAL_IDP_NAME, "carbon.super", true},
+                {ISSUER, Constants.LOCAL_IDP_NAME, "carbon.super", ISSUER, true},
                 // The issuer of the token does not match the token issuer configured on the application.
-                {ISSUER, Constants.LOCAL_IDP_NAME, null, false},
+                {ISSUER, Constants.LOCAL_IDP_NAME, null, SUB_ORG_ISSUER, false},
+                // A locally issued token whose issuer is not the issuer the server issues for the application.
+                {"https://localhost:9443/t/other.com/oauth2/token", Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN,
+                        SUB_ORG_ISSUER, false},
                 // A token of a federated identity provider is not accepted as the actor token.
-                {"https://federated.example.com/oauth2/token", "federated-idp", SUB_ORG_TENANT_DOMAIN, false},
+                {"https://federated.example.com/oauth2/token", "federated-idp", SUB_ORG_TENANT_DOMAIN,
+                        SUB_ORG_ISSUER, false},
         };
     }
 
@@ -956,8 +960,8 @@ public class TokenExchangeGrantHandlerTest {
             description = "An actor token issued to an organization application is validated against the " +
                     "organization that the application uses as its token issuer")
     public void testValidateDelegationActorTokenInOrganization(String actorTokenIssuer, String idpName,
-                                                               String issuerTenantDomain, boolean expected)
-            throws Exception {
+                                                               String issuerTenantDomain, String applicationIssuer,
+                                                               boolean expected) throws Exception {
 
         KeyPairGenerator keyGenerator = KeyPairGenerator.getInstance("RSA");
         Instant now = Instant.now();
@@ -997,6 +1001,9 @@ public class TokenExchangeGrantHandlerTest {
             tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(actorToken, actorIdp,
                     issuerTenantDomain)).thenReturn(true);
         }
+        // The issuer the server issues for the actor application, as chosen by its token issuer configuration.
+        oAuth2Util.when(() -> OAuth2Util.getIdTokenIssuer(SUB_ORG_TENANT_DOMAIN, ACTOR_CLIENT_ID, false))
+                .thenReturn(applicationIssuer);
         oAuth2Util.when(() -> OAuth2Util.isJWT(actorToken.serialize())).thenReturn(true);
         AuthenticatedUser actorUser = new AuthenticatedUser();
         actorUser.setUserName("actorUser");
