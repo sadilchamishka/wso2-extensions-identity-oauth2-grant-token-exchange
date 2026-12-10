@@ -32,6 +32,8 @@ import org.testng.annotations.AfterTest;
 import org.testng.annotations.BeforeTest;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
+import org.wso2.carbon.base.CarbonBaseConstants;
+import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.identity.application.authentication.framework.model.AuthenticatedUser;
 import org.wso2.carbon.identity.application.common.model.ClaimMapping;
 import org.wso2.carbon.identity.application.common.model.IdentityProvider;
@@ -40,6 +42,7 @@ import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
 import org.wso2.carbon.identity.oauth.dao.OAuthAppDO;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2ClientException;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
+import org.wso2.carbon.identity.oauth2.config.models.IssuerDetails;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenReqDTO;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenRespDTO;
 import org.wso2.carbon.identity.oauth2.grant.token.exchange.utils.TokenExchangeUtils;
@@ -52,6 +55,7 @@ import org.wso2.carbon.user.core.common.AbstractUserStoreManager;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Paths;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
@@ -953,6 +957,9 @@ public class TokenExchangeGrantHandlerTest {
                 // A token of a federated identity provider is not accepted as the actor token.
                 {"https://federated.example.com/oauth2/token", "federated-idp", SUB_ORG_TENANT_DOMAIN,
                         SUB_ORG_ISSUER, false},
+                // An application with no token issuer organization configured issues tokens with the root issuer.
+                {ISSUER, Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN, null, true},
+                {SUB_ORG_ISSUER, Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN, null, false},
         };
     }
 
@@ -1001,9 +1008,16 @@ public class TokenExchangeGrantHandlerTest {
             tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(actorToken, actorIdp,
                     issuerTenantDomain)).thenReturn(true);
         }
-        // The issuer the server issues for the actor application, as chosen by its token issuer configuration.
-        oAuth2Util.when(() -> OAuth2Util.getIdTokenIssuer(SUB_ORG_TENANT_DOMAIN, ACTOR_CLIENT_ID, false))
-                .thenReturn(applicationIssuer);
+        // The actor application, with the token issuer organization it is configured with.
+        OAuthAppDO actorApp = new OAuthAppDO();
+        if (applicationIssuer != null) {
+            actorApp.setIssuerOrg("issuer-org-id");
+            IssuerDetails issuerDetails = new IssuerDetails();
+            issuerDetails.setIssuer(applicationIssuer);
+            actorApp.setIssuerDetails(issuerDetails);
+        }
+        oAuth2Util.when(() -> OAuth2Util.getAppInformationByClientId(ACTOR_CLIENT_ID, SUB_ORG_TENANT_DOMAIN))
+                .thenReturn(actorApp);
         oAuth2Util.when(() -> OAuth2Util.isJWT(actorToken.serialize())).thenReturn(true);
         AuthenticatedUser actorUser = new AuthenticatedUser();
         actorUser.setUserName("actorUser");
@@ -1024,7 +1038,13 @@ public class TokenExchangeGrantHandlerTest {
                 "validateActorTokenForDelegation", OAuthTokenReqMessageContext.class, Map.class, String.class,
                 Map.class);
         validateActorToken.setAccessible(true);
+        String carbonHome = Paths.get(System.getProperty("user.dir"), "target", "test-classes").toString();
+        System.setProperty(CarbonBaseConstants.CARBON_HOME, carbonHome);
+        System.setProperty(CarbonBaseConstants.CARBON_CONFIG_DIR_PATH, Paths.get(carbonHome, "conf").toString());
+        PrivilegedCarbonContext.startTenantFlow();
         try {
+            // The root tenant of the organization, as on a token request to the organization.
+            PrivilegedCarbonContext.getThreadLocalCarbonContext().setTenantDomain("carbon.super");
             validateActorToken.invoke(tokenExchangeGrantHandler, ctx, requestParams, SUB_ORG_TENANT_DOMAIN, null);
             Assert.assertTrue(expected, "The actor token should be rejected: " + actorTokenIssuer);
             Assert.assertEquals(ctx.getProperty(ACTOR_SUBJECT), ACTOR_SUBJECT_ID);
@@ -1032,6 +1052,7 @@ public class TokenExchangeGrantHandlerTest {
             Assert.assertFalse(expected, "The actor token should be accepted: " + e.getCause());
             Assert.assertTrue(e.getCause() instanceof IdentityOAuth2Exception);
         } finally {
+            PrivilegedCarbonContext.endTenantFlow();
             organizationManagementUtil.when(() -> OrganizationManagementUtil.isOrganization(SUB_ORG_TENANT_DOMAIN))
                     .thenReturn(false);
         }
