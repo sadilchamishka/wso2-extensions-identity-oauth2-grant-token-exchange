@@ -984,6 +984,8 @@ public class TokenExchangeGrantHandlerTest {
                 .thenReturn(actorToken.getJWTClaimsSet());
         tokenExchangeUtils.when(() -> TokenExchangeUtils.getIDP(actorTokenIssuer, SUB_ORG_TENANT_DOMAIN))
                 .thenReturn(localIdp);
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.resolveIssuerTenantDomain(actorTokenIssuer, ACTOR_CLIENT_ID,
+                SUB_ORG_TENANT_DOMAIN)).thenReturn(SUB_ORG_TENANT_DOMAIN);
         tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(actorToken, localIdp,
                 SUB_ORG_TENANT_DOMAIN)).thenReturn(true);
         OAuthAppDO actorApp = new OAuthAppDO();
