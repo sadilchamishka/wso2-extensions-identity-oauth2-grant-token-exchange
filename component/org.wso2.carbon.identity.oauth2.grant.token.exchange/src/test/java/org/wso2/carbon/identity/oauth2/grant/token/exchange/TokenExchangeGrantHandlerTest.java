@@ -40,7 +40,6 @@ import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
 import org.wso2.carbon.identity.oauth.dao.OAuthAppDO;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2ClientException;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
-import org.wso2.carbon.identity.oauth2.config.utils.OAuth2OIDCConfigOrgUsageScopeUtils;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenReqDTO;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenRespDTO;
 import org.wso2.carbon.identity.oauth2.grant.token.exchange.utils.TokenExchangeUtils;
@@ -943,19 +942,21 @@ public class TokenExchangeGrantHandlerTest {
 
         return new Object[][]{
                 // Actor token of an organization application that uses the organization as its token issuer.
-                {SUB_ORG_ISSUER, SUB_ORG_TENANT_DOMAIN, SUB_ORG_ISSUER, true},
+                {SUB_ORG_ISSUER, Constants.LOCAL_IDP_NAME, SUB_ORG_TENANT_DOMAIN, true},
                 // Actor token of an organization application that uses the root organization as its token issuer.
-                {ISSUER, "carbon.super", ISSUER, true},
-                // The issuer of the token is not the issuer of the organization that issued it.
-                {ISSUER, "carbon.super", SUB_ORG_ISSUER, false},
+                {ISSUER, Constants.LOCAL_IDP_NAME, "carbon.super", true},
+                // The issuer of the token does not match the token issuer configured on the application.
+                {ISSUER, Constants.LOCAL_IDP_NAME, null, false},
+                // A token of a federated identity provider is not accepted as the actor token.
+                {"https://federated.example.com/oauth2/token", "federated-idp", SUB_ORG_TENANT_DOMAIN, false},
         };
     }
 
     @Test(dataProvider = "organizationActorTokenData",
             description = "An actor token issued to an organization application is validated against the " +
                     "organization that the application uses as its token issuer")
-    public void testValidateDelegationActorTokenInOrganization(String actorTokenIssuer, String issuerTenantDomain,
-                                                               String issuerLocation, boolean expected)
+    public void testValidateDelegationActorTokenInOrganization(String actorTokenIssuer, String idpName,
+                                                               String issuerTenantDomain, boolean expected)
             throws Exception {
 
         KeyPairGenerator keyGenerator = KeyPairGenerator.getInstance("RSA");
@@ -970,8 +971,8 @@ public class TokenExchangeGrantHandlerTest {
                 .claim("azp", ACTOR_CLIENT_ID)
                 .claim("client_id", ACTOR_CLIENT_ID)
                 .build());
-        IdentityProvider localIdp = new IdentityProvider();
-        localIdp.setIdentityProviderName(Constants.LOCAL_IDP_NAME);
+        IdentityProvider actorIdp = new IdentityProvider();
+        actorIdp.setIdentityProviderName(idpName);
 
         organizationManagementUtil.when(() -> OrganizationManagementUtil.isOrganization(SUB_ORG_TENANT_DOMAIN))
                 .thenReturn(true);
@@ -979,14 +980,23 @@ public class TokenExchangeGrantHandlerTest {
         tokenExchangeUtils.when(() -> TokenExchangeUtils.getClaimSet(actorToken))
                 .thenReturn(actorToken.getJWTClaimsSet());
         tokenExchangeUtils.when(() -> TokenExchangeUtils.getIDP(actorTokenIssuer, SUB_ORG_TENANT_DOMAIN))
-                .thenReturn(localIdp);
-        tokenExchangeUtils.when(() -> TokenExchangeUtils.resolveIssuerTenantDomain(actorTokenIssuer, ACTOR_CLIENT_ID,
-                SUB_ORG_TENANT_DOMAIN)).thenReturn(issuerTenantDomain);
+                .thenReturn(actorIdp);
+        if (issuerTenantDomain != null) {
+            tokenExchangeUtils.when(() -> TokenExchangeUtils.resolveIssuerTenantDomain(actorTokenIssuer,
+                    ACTOR_CLIENT_ID, SUB_ORG_TENANT_DOMAIN)).thenReturn(issuerTenantDomain);
+        } else {
+            tokenExchangeUtils.when(() -> TokenExchangeUtils.resolveIssuerTenantDomain(actorTokenIssuer,
+                            ACTOR_CLIENT_ID, SUB_ORG_TENANT_DOMAIN))
+                    .thenThrow(new IdentityOAuth2ClientException("The issuer in the client application does not " +
+                            "match with the JWT issuer."));
+        }
         // The token verifies only against the key of the organization that issued it.
         tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(Mockito.eq(actorToken),
-                Mockito.eq(localIdp), Mockito.anyString())).thenReturn(false);
-        tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(actorToken, localIdp, issuerTenantDomain))
-                .thenReturn(true);
+                Mockito.eq(actorIdp), Mockito.anyString())).thenReturn(false);
+        if (issuerTenantDomain != null) {
+            tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(actorToken, actorIdp,
+                    issuerTenantDomain)).thenReturn(true);
+        }
         oAuth2Util.when(() -> OAuth2Util.isJWT(actorToken.serialize())).thenReturn(true);
         AuthenticatedUser actorUser = new AuthenticatedUser();
         actorUser.setUserName("actorUser");
@@ -1007,10 +1017,7 @@ public class TokenExchangeGrantHandlerTest {
                 "validateActorTokenForDelegation", OAuthTokenReqMessageContext.class, Map.class, String.class,
                 Map.class);
         validateActorToken.setAccessible(true);
-        try (MockedStatic<OAuth2OIDCConfigOrgUsageScopeUtils> orgUsageScopeUtils =
-                     mockStatic(OAuth2OIDCConfigOrgUsageScopeUtils.class)) {
-            orgUsageScopeUtils.when(() -> OAuth2OIDCConfigOrgUsageScopeUtils.getIssuerLocation(issuerTenantDomain))
-                    .thenReturn(issuerLocation);
+        try {
             validateActorToken.invoke(tokenExchangeGrantHandler, ctx, requestParams, SUB_ORG_TENANT_DOMAIN, null);
             Assert.assertTrue(expected, "The actor token should be rejected: " + actorTokenIssuer);
             Assert.assertEquals(ctx.getProperty(ACTOR_SUBJECT), ACTOR_SUBJECT_ID);

@@ -585,10 +585,11 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         // Check the validity of the JWT
         checkJWTValidity(claimsSet);
 
-        // Validate the issuer of the actor token
-        if (isOrganizationLocalToken) {
-            validateOrganizationTokenIssuer(jwtIssuer, issuerTenantDomain);
-        } else {
+        /*
+         Validate the issuer of the actor token. As for the subject token, the issuer of a locally issued
+         organization token is already validated when resolving its identity provider and issuer organization.
+        */
+        if (!isOrganizationLocalToken) {
             validateTokenIssuer(jwtIssuer, tenantDomain);
         }
 
@@ -620,65 +621,6 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         if (!StringUtils.equals(expectedIssuer, jwtIssuer)
                 && !StringUtils.equals(OAuth2Util.getResidentIdpEntityId(tenantDomain), jwtIssuer)) {
             handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
-        }
-    }
-
-    /**
-     * Validates the issuer of a locally issued token presented to an organization. Such a token carries the
-     * issuer of the organization that the issuing application uses as its token issuer.
-     *
-     * @param jwtIssuer          Issuer of the token.
-     * @param issuerTenantDomain Tenant domain of the organization that issued the token.
-     * @throws IdentityOAuth2Exception If the issuer is not the issuer of that organization.
-     */
-    private void validateOrganizationTokenIssuer(String jwtIssuer, String issuerTenantDomain)
-            throws IdentityOAuth2Exception {
-
-        String expectedIssuer;
-        try {
-            expectedIssuer = OAuth2OIDCConfigOrgUsageScopeUtils.getIssuerLocation(issuerTenantDomain);
-        } catch (OAuth2OIDCConfigOrgUsageScopeMgtServerException e) {
-            throw new IdentityOAuth2Exception("Error while resolving the issuer location for the tenant domain: "
-                    + issuerTenantDomain, e);
-        }
-        if (!StringUtils.equals(expectedIssuer, jwtIssuer)) {
-            handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
-        }
-    }
-
-    /**
-     * Resolves the tenant domain of the organization that issued a locally issued token presented to an
-     * organization, using the token issuer configured on the application the token was issued to.
-     *
-     * @param jwtIssuer    Issuer of the token.
-     * @param claimsSet    Claims of the token.
-     * @param tenantDomain Tenant domain of the organization the token is presented to.
-     * @return Tenant domain of the issuer organization.
-     * @throws IdentityOAuth2Exception If the token has no client id, or the issuer does not match the application.
-     */
-    private String resolveLocalTokenIssuerTenantDomain(String jwtIssuer, JWTClaimsSet claimsSet, String tenantDomain)
-            throws IdentityOAuth2Exception {
-
-        String clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
-                claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
-        if (StringUtils.isEmpty(clientId)) {
-            throw new IdentityOAuth2Exception("client_id claim is not found in the token to resolve " +
-                    "issuer tenant domain");
-        }
-        String issuerTenantDomain = TokenExchangeUtils.resolveIssuerTenantDomain(jwtIssuer, clientId, tenantDomain);
-        if (log.isDebugEnabled()) {
-            log.debug("Resolved issuer tenant domain: " + issuerTenantDomain + " for client: " + clientId);
-        }
-        return issuerTenantDomain;
-    }
-
-    private boolean isOrganization(String tenantDomain) throws IdentityOAuth2Exception {
-
-        try {
-            return OrganizationManagementUtil.isOrganization(tenantDomain);
-        } catch (OrganizationManagementException e) {
-            throw new IdentityOAuth2Exception("Error while checking whether the given tenant : " + tenantDomain +
-                    " is an organization", e);
         }
     }
 
@@ -1289,5 +1231,41 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         checkExpirationTime(claimsSet.getExpirationTime(), currentTimeInMillis, timeStampSkewMillis);
         checkNotBeforeTime(claimsSet.getNotBeforeTime(), currentTimeInMillis, timeStampSkewMillis);
         validateIssuedAtTime(claimsSet.getIssueTime(), currentTimeInMillis, timeStampSkewMillis, validityPeriodInMin);
+    }
+
+    /**
+     * Resolves the tenant domain of the organization that issued a locally issued token presented to an
+     * organization, using the token issuer configured on the application the token was issued to.
+     *
+     * @param jwtIssuer    Issuer of the token.
+     * @param claimsSet    Claims of the token.
+     * @param tenantDomain Tenant domain of the organization the token is presented to.
+     * @return Tenant domain of the issuer organization.
+     * @throws IdentityOAuth2Exception If the token has no client id, or the issuer does not match the application.
+     */
+    private String resolveLocalTokenIssuerTenantDomain(String jwtIssuer, JWTClaimsSet claimsSet, String tenantDomain)
+            throws IdentityOAuth2Exception {
+
+        String clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
+                claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
+        if (StringUtils.isEmpty(clientId)) {
+            throw new IdentityOAuth2Exception("client_id claim is not found in the token to resolve " +
+                    "issuer tenant domain");
+        }
+        String issuerTenantDomain = TokenExchangeUtils.resolveIssuerTenantDomain(jwtIssuer, clientId, tenantDomain);
+        if (log.isDebugEnabled()) {
+            log.debug("Resolved issuer tenant domain: " + issuerTenantDomain + " for client: " + clientId);
+        }
+        return issuerTenantDomain;
+    }
+
+    private boolean isOrganization(String tenantDomain) throws IdentityOAuth2Exception {
+
+        try {
+            return OrganizationManagementUtil.isOrganization(tenantDomain);
+        } catch (OrganizationManagementException e) {
+            throw new IdentityOAuth2Exception("Error while checking whether the given tenant : " + tenantDomain +
+                    " is an organization", e);
+        }
     }
 }
