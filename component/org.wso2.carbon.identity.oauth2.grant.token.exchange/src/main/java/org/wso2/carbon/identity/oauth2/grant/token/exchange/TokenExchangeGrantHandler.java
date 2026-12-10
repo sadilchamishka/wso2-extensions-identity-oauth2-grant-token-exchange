@@ -37,6 +37,7 @@ import org.wso2.carbon.identity.core.util.IdentityUtil;
 import org.wso2.carbon.identity.event.IdentityEventException;
 import org.wso2.carbon.identity.handler.event.account.lock.exception.AccountLockException;
 import org.wso2.carbon.identity.oauth.common.OAuth2ErrorCodes;
+import org.wso2.carbon.identity.oauth.common.exception.InvalidOAuthClientException;
 import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
 import org.wso2.carbon.identity.oauth.dao.OAuthAppDO;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
@@ -575,7 +576,12 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         checkJWTValidity(claimsSet);
 
         // Validate the issuer of the actor token
-        validateTokenIssuer(jwtIssuer, tenantDomain);
+        if (Constants.LOCAL_IDP_NAME.equals(identityProvider.getIdentityProviderName())
+                && isOrganization(tenantDomain)) {
+            validateOrganizationApplicationTokenIssuer(jwtIssuer, claimsSet, tenantDomain);
+        } else {
+            validateTokenIssuer(jwtIssuer, tenantDomain);
+        }
 
         // Verify the actor subject resolves to a registered, active user.
         validateActorSubject(tokReqMsgCtx, actorTokenSubject, claimsSet);
@@ -1233,5 +1239,51 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         checkExpirationTime(claimsSet.getExpirationTime(), currentTimeInMillis, timeStampSkewMillis);
         checkNotBeforeTime(claimsSet.getNotBeforeTime(), currentTimeInMillis, timeStampSkewMillis);
         validateIssuedAtTime(claimsSet.getIssueTime(), currentTimeInMillis, timeStampSkewMillis, validityPeriodInMin);
+    }
+
+    /**
+     * Validates the issuer of a locally issued token presented to an organization. The issuer of such a token is
+     * chosen by the token issuer configured on the application the token was issued to, so it is validated against
+     * the issuer the server sets on that application's tokens: the issuer of its configured issuer organization, or
+     * the issuer of the root tenant when none is configured.
+     *
+     * @param jwtIssuer    Issuer of the token.
+     * @param claimsSet    Claims of the token.
+     * @param tenantDomain Tenant domain of the organization the token is presented to.
+     * @throws IdentityOAuth2Exception If the issuer is not the issuer of the application's tokens.
+     */
+    private void validateOrganizationApplicationTokenIssuer(String jwtIssuer, JWTClaimsSet claimsSet,
+                                                            String tenantDomain) throws IdentityOAuth2Exception {
+
+        Object clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID);
+        if (clientId == null || StringUtils.isEmpty(clientId.toString())) {
+            handleException(OAuth2ErrorCodes.INVALID_REQUEST, "client_id claim is not found in the token");
+        }
+        OAuthAppDO oAuthAppDO;
+        try {
+            oAuthAppDO = OAuth2Util.getAppInformationByClientId(clientId.toString(), tenantDomain);
+        } catch (InvalidOAuthClientException e) {
+            throw new IdentityOAuth2Exception("Error while resolving the application of client id: " + clientId, e);
+        }
+        String expectedIssuer;
+        if (StringUtils.isNotEmpty(oAuthAppDO.getIssuerOrg()) && oAuthAppDO.getIssuerDetails() != null) {
+            expectedIssuer = oAuthAppDO.getIssuerDetails().getIssuer();
+        } else {
+            expectedIssuer = OAuth2Util.getIdTokenIssuer(
+                    PrivilegedCarbonContext.getThreadLocalCarbonContext().getTenantDomain());
+        }
+        if (!StringUtils.equals(expectedIssuer, jwtIssuer)) {
+            handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
+        }
+    }
+
+    private boolean isOrganization(String tenantDomain) throws IdentityOAuth2Exception {
+
+        try {
+            return OrganizationManagementUtil.isOrganization(tenantDomain);
+        } catch (OrganizationManagementException e) {
+            throw new IdentityOAuth2Exception("Error while checking whether the given tenant : " + tenantDomain +
+                    " is an organization", e);
+        }
     }
 }

@@ -32,6 +32,8 @@ import org.testng.annotations.AfterTest;
 import org.testng.annotations.BeforeTest;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
+import org.wso2.carbon.base.CarbonBaseConstants;
+import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.identity.application.authentication.framework.model.AuthenticatedUser;
 import org.wso2.carbon.identity.application.common.model.ClaimMapping;
 import org.wso2.carbon.identity.application.common.model.IdentityProvider;
@@ -40,6 +42,7 @@ import org.wso2.carbon.identity.oauth.config.OAuthServerConfiguration;
 import org.wso2.carbon.identity.oauth.dao.OAuthAppDO;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2ClientException;
 import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
+import org.wso2.carbon.identity.oauth2.config.models.IssuerDetails;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenReqDTO;
 import org.wso2.carbon.identity.oauth2.dto.OAuth2AccessTokenRespDTO;
 import org.wso2.carbon.identity.oauth2.grant.token.exchange.utils.TokenExchangeUtils;
@@ -52,6 +55,7 @@ import org.wso2.carbon.user.core.common.AbstractUserStoreManager;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.file.Paths;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
@@ -97,6 +101,9 @@ public class TokenExchangeGrantHandlerTest {
     private static final String CLIENT_ID = "7N7vQHZbJtPnzegtGXJvvwDL4wca0";
     private static final String ACTOR_CLIENT_ID = "actor-app-client-id";
     private static final String ACTOR_SUBJECT_ID = "f3e12a77-9c4b-4d82-ae61-8b3c24f19e05";
+    private static final String SUB_ORG_TENANT_DOMAIN = "b1d4c5a2-7e3f-4a8b-9c1d-2e3f4a5b6c7d";
+    private static final String SUB_ORG_ISSUER = "https://localhost:9443/t/carbon.super/o/" + SUB_ORG_TENANT_DOMAIN +
+            "/oauth2/token";
     private static final String FAPI2_TENANT_DOMAIN = "fapi2.com";
     private static final String FAPI2_ISSUER = "https://localhost:9443/t/fapi2.com";
     private static final String FAPI2_RESIDENT_IDP_ENTITY_ID = "https://localhost:9443/t/fapi2.com/oauth2/token";
@@ -931,6 +938,99 @@ public class TokenExchangeGrantHandlerTest {
         } catch (InvocationTargetException e) {
             Assert.assertFalse(expected, "The issuer should be accepted: " + jwtIssuer);
             Assert.assertTrue(e.getCause() instanceof IdentityOAuth2Exception);
+        }
+    }
+
+    /**
+     * Rows: actor token issuer, issuer configured on the actor application (null when no token issuer organization
+     * is configured), whether the actor token is accepted.
+     */
+    @DataProvider(name = "organizationActorTokenIssuerData")
+    public Object[][] organizationActorTokenIssuerData() {
+
+        return new Object[][]{
+                // The application uses the organization as its token issuer.
+                {SUB_ORG_ISSUER, SUB_ORG_ISSUER, true},
+                // The issuer of the token is not the issuer configured on the application.
+                {ISSUER, SUB_ORG_ISSUER, false},
+                // No token issuer organization configured: tokens are issued with the root issuer.
+                {ISSUER, null, true},
+                {SUB_ORG_ISSUER, null, false},
+        };
+    }
+
+    @Test(dataProvider = "organizationActorTokenIssuerData",
+            description = "The issuer of an organization actor token is validated against its application's issuer.")
+    public void testValidateDelegationActorTokenIssuerInOrganization(String actorTokenIssuer, String applicationIssuer,
+                                                                     boolean expected) throws Exception {
+
+        Instant now = Instant.now();
+        SignedJWT actorToken = signJWT(KeyPairGenerator.getInstance("RSA").generateKeyPair(),
+                new JWTClaimsSet.Builder()
+                        .issuer(actorTokenIssuer)
+                        .subject(ACTOR_SUBJECT_ID)
+                        .audience(ACTOR_CLIENT_ID)
+                        .issueTime(Date.from(now))
+                        .expirationTime(Date.from(now.plusSeconds(3600)))
+                        .notBeforeTime(Date.from(now))
+                        .claim("client_id", ACTOR_CLIENT_ID)
+                        .build());
+        IdentityProvider localIdp = new IdentityProvider();
+        localIdp.setIdentityProviderName(Constants.LOCAL_IDP_NAME);
+        organizationManagementUtil.when(() -> OrganizationManagementUtil.isOrganization(SUB_ORG_TENANT_DOMAIN))
+                .thenReturn(true);
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.getSignedJWT(actorToken.serialize())).thenReturn(actorToken);
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.getClaimSet(actorToken))
+                .thenReturn(actorToken.getJWTClaimsSet());
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.getIDP(actorTokenIssuer, SUB_ORG_TENANT_DOMAIN))
+                .thenReturn(localIdp);
+        tokenExchangeUtils.when(() -> TokenExchangeUtils.validateSignature(actorToken, localIdp,
+                SUB_ORG_TENANT_DOMAIN)).thenReturn(true);
+        OAuthAppDO actorApp = new OAuthAppDO();
+        if (applicationIssuer != null) {
+            actorApp.setIssuerOrg("issuer-org-id");
+            IssuerDetails issuerDetails = new IssuerDetails();
+            issuerDetails.setIssuer(applicationIssuer);
+            actorApp.setIssuerDetails(issuerDetails);
+        }
+        oAuth2Util.when(() -> OAuth2Util.getAppInformationByClientId(ACTOR_CLIENT_ID, SUB_ORG_TENANT_DOMAIN))
+                .thenReturn(actorApp);
+        oAuth2Util.when(() -> OAuth2Util.isJWT(actorToken.serialize())).thenReturn(true);
+        AuthenticatedUser actorUser = new AuthenticatedUser();
+        actorUser.setUserName("actorUser");
+        oAuth2Util.when(() -> OAuth2Util.getAuthenticatedUserFromSubjectIdentifier(
+                        Mockito.anyString(), Mockito.nullable(String.class), Mockito.anyString()))
+                .thenReturn(actorUser);
+
+        OAuth2AccessTokenReqDTO reqDTO = new OAuth2AccessTokenReqDTO();
+        reqDTO.setClientId(CLIENT_ID);
+        reqDTO.setTenantDomain(SUB_ORG_TENANT_DOMAIN);
+        OAuthTokenReqMessageContext ctx = new OAuthTokenReqMessageContext(reqDTO);
+        Map<String, String> requestParams = new HashMap<>();
+        requestParams.put(Constants.TokenExchangeConstants.ACTOR_TOKEN, actorToken.serialize());
+        requestParams.put(Constants.TokenExchangeConstants.ACTOR_TOKEN_TYPE,
+                Constants.TokenExchangeConstants.ACCESS_TOKEN_TYPE);
+        Method validateActorToken = TokenExchangeGrantHandler.class.getDeclaredMethod(
+                "validateActorTokenForDelegation", OAuthTokenReqMessageContext.class, Map.class, String.class,
+                Map.class);
+        validateActorToken.setAccessible(true);
+
+        String carbonHome = Paths.get(System.getProperty("user.dir"), "target", "test-classes").toString();
+        System.setProperty(CarbonBaseConstants.CARBON_HOME, carbonHome);
+        System.setProperty(CarbonBaseConstants.CARBON_CONFIG_DIR_PATH, Paths.get(carbonHome, "conf").toString());
+        PrivilegedCarbonContext.startTenantFlow();
+        try {
+            // The root tenant of the organization, as on a token request to the organization.
+            PrivilegedCarbonContext.getThreadLocalCarbonContext().setTenantDomain("carbon.super");
+            validateActorToken.invoke(tokenExchangeGrantHandler, ctx, requestParams, SUB_ORG_TENANT_DOMAIN, null);
+            Assert.assertTrue(expected, "The actor token should be rejected: " + actorTokenIssuer);
+        } catch (InvocationTargetException e) {
+            Assert.assertFalse(expected, "The actor token should be accepted: " + e.getCause());
+            Assert.assertTrue(e.getCause() instanceof IdentityOAuth2Exception);
+        } finally {
+            PrivilegedCarbonContext.endTenantFlow();
+            organizationManagementUtil.when(() -> OrganizationManagementUtil.isOrganization(SUB_ORG_TENANT_DOMAIN))
+                    .thenReturn(false);
         }
     }
 
