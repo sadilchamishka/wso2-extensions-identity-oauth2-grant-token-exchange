@@ -585,8 +585,14 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         // Check the validity of the JWT
         checkJWTValidity(claimsSet);
 
-        // Validate the issuer of the actor token against the organization that issued it.
-        validateTokenIssuer(jwtIssuer, issuerTenantDomain);
+        /*
+         Validate the issuer of the actor token. The issuer of an organization token is chosen by the token issuer
+         configured on the application, so it is not validated against the tenant here. It was validated against
+         that configuration when resolving the issuer organization, as for the subject token.
+        */
+        if (!isOrganizationLocalToken) {
+            validateTokenIssuer(jwtIssuer, tenantDomain);
+        }
 
         // Verify the actor subject resolves to a registered, active user.
         validateActorSubject(tokReqMsgCtx, actorTokenSubject, claimsSet);
@@ -613,26 +619,10 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
 
         String expectedIssuer = OAuth2Util.getIdTokenIssuer(tenantDomain);
         // Tokens issued before FAPI 2.0 was enabled for the tenant carry the resident IdP entity ID.
-        if (StringUtils.equals(expectedIssuer, jwtIssuer)
-                || StringUtils.equals(OAuth2Util.getResidentIdpEntityId(tenantDomain), jwtIssuer)) {
-            return;
+        if (!StringUtils.equals(expectedIssuer, jwtIssuer)
+                && !StringUtils.equals(OAuth2Util.getResidentIdpEntityId(tenantDomain), jwtIssuer)) {
+            handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
         }
-        /*
-         Neither of the above is the issuer of an organization: tokens issued by an organization carry the
-         organization issuer, which is built from the root tenant and the organization id.
-        */
-        if (isOrganization(tenantDomain)) {
-            try {
-                if (StringUtils.equals(OAuth2OIDCConfigOrgUsageScopeUtils.getIssuerLocation(tenantDomain),
-                        jwtIssuer)) {
-                    return;
-                }
-            } catch (OAuth2OIDCConfigOrgUsageScopeMgtServerException e) {
-                throw new IdentityOAuth2Exception("Error while resolving the issuer location for the tenant " +
-                        "domain: " + tenantDomain, e);
-            }
-        }
-        handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
     }
 
     private boolean validateSubjectTokenAudience(List<String> audiences,
