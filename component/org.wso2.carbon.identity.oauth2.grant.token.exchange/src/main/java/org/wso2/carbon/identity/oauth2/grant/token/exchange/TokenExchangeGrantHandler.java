@@ -739,15 +739,7 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         }
 
         // Resolve the client id from the actor token
-        String clientId = actorClaimsSet.getClaim(AZP) != null ? actorClaimsSet.getClaim(AZP).toString() : null;
-        if (StringUtils.isBlank(clientId)) {
-            clientId = actorClaimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
-                    actorClaimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
-        }
-        if (StringUtils.isBlank(clientId)) {
-            handleException(OAuth2ErrorCodes.INVALID_REQUEST,
-                    "Unable to resolve the client id from the given Actor Token");
-        }
+        String clientId = resolveActorClientId(actorClaimsSet);
 
         String tenantDomain = tokReqMsgCtx.getOauth2AccessTokenReqDTO().getTenantDomain();
         String userName;
@@ -1102,13 +1094,7 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         boolean isLocalIdentityProvider = Constants.LOCAL_IDP_NAME.equals(identityProvider.
                 getIdentityProviderName());
 
-        boolean isOrganization;
-        try {
-            isOrganization = OrganizationManagementUtil.isOrganization(tenantDomain);
-        } catch (OrganizationManagementException e) {
-            throw new IdentityOAuth2Exception("Error while checking whether the given tenant : " + tenantDomain +
-                    " is an organization", e);
-        }
+        boolean isOrganization = isOrganization(tenantDomain);
 
         String issuerTenantDomain = tenantDomain;
         /*
@@ -1255,13 +1241,10 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
     private void validateOrganizationApplicationTokenIssuer(String jwtIssuer, JWTClaimsSet claimsSet,
                                                             String tenantDomain) throws IdentityOAuth2Exception {
 
-        Object clientId = claimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID);
-        if (clientId == null || StringUtils.isEmpty(clientId.toString())) {
-            handleException(OAuth2ErrorCodes.INVALID_REQUEST, "client_id claim is not found in the token");
-        }
+        String clientId = resolveActorClientId(claimsSet);
         OAuthAppDO oAuthAppDO;
         try {
-            oAuthAppDO = OAuth2Util.getAppInformationByClientId(clientId.toString(), tenantDomain);
+            oAuthAppDO = OAuth2Util.getAppInformationByClientId(clientId, tenantDomain);
         } catch (InvalidOAuthClientException e) {
             throw new IdentityOAuth2Exception("Error while resolving the application of client id: " + clientId, e);
         }
@@ -1275,6 +1258,28 @@ public class TokenExchangeGrantHandler extends AbstractAuthorizationGrantHandler
         if (!StringUtils.equals(expectedIssuer, jwtIssuer)) {
             handleException(TokenExchangeConstants.INVALID_TARGET, "Invalid issuer values provided");
         }
+    }
+
+    /**
+     * Resolves the client id of the application an actor token was issued to, from the azp claim, or the client_id
+     * claim when azp is not present.
+     *
+     * @param actorClaimsSet Claims of the actor token.
+     * @return Client id of the application.
+     * @throws IdentityOAuth2Exception If neither claim is present.
+     */
+    private String resolveActorClientId(JWTClaimsSet actorClaimsSet) throws IdentityOAuth2Exception {
+
+        String clientId = actorClaimsSet.getClaim(AZP) != null ? actorClaimsSet.getClaim(AZP).toString() : null;
+        if (StringUtils.isBlank(clientId)) {
+            clientId = actorClaimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID) != null ?
+                    actorClaimsSet.getClaim(SUBJECT_TOKEN_CLIENT_ID).toString() : null;
+        }
+        if (StringUtils.isBlank(clientId)) {
+            handleException(OAuth2ErrorCodes.INVALID_REQUEST,
+                    "Unable to resolve the client id from the given Actor Token");
+        }
+        return clientId;
     }
 
     private boolean isOrganization(String tenantDomain) throws IdentityOAuth2Exception {

@@ -943,26 +943,29 @@ public class TokenExchangeGrantHandlerTest {
 
     /**
      * Rows: actor token issuer, issuer configured on the actor application (null when no token issuer organization
-     * is configured), whether the actor token is accepted.
+     * is configured), claim carrying the actor application's client id, whether the actor token is accepted.
      */
     @DataProvider(name = "organizationActorTokenIssuerData")
     public Object[][] organizationActorTokenIssuerData() {
 
         return new Object[][]{
                 // The application uses the organization as its token issuer.
-                {SUB_ORG_ISSUER, SUB_ORG_ISSUER, true},
+                {SUB_ORG_ISSUER, SUB_ORG_ISSUER, "client_id", true},
+                // The client id of the actor application is resolved from azp when present.
+                {SUB_ORG_ISSUER, SUB_ORG_ISSUER, "azp", true},
                 // The issuer of the token is not the issuer configured on the application.
-                {ISSUER, SUB_ORG_ISSUER, false},
+                {ISSUER, SUB_ORG_ISSUER, "client_id", false},
                 // No token issuer organization configured: tokens are issued with the root issuer.
-                {ISSUER, null, true},
-                {SUB_ORG_ISSUER, null, false},
+                {ISSUER, null, "client_id", true},
+                {SUB_ORG_ISSUER, null, "client_id", false},
         };
     }
 
     @Test(dataProvider = "organizationActorTokenIssuerData",
             description = "The issuer of an organization actor token is validated against its application's issuer.")
     public void testValidateDelegationActorTokenIssuerInOrganization(String actorTokenIssuer, String applicationIssuer,
-                                                                     boolean expected) throws Exception {
+                                                                     String clientIdClaim, boolean expected)
+            throws Exception {
 
         Instant now = Instant.now();
         SignedJWT actorToken = signJWT(KeyPairGenerator.getInstance("RSA").generateKeyPair(),
@@ -973,7 +976,7 @@ public class TokenExchangeGrantHandlerTest {
                         .issueTime(Date.from(now))
                         .expirationTime(Date.from(now.plusSeconds(3600)))
                         .notBeforeTime(Date.from(now))
-                        .claim("client_id", ACTOR_CLIENT_ID)
+                        .claim(clientIdClaim, ACTOR_CLIENT_ID)
                         .build());
         IdentityProvider localIdp = new IdentityProvider();
         localIdp.setIdentityProviderName(Constants.LOCAL_IDP_NAME);
